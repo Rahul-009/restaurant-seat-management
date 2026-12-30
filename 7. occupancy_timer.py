@@ -1,0 +1,97 @@
+import sys
+sys.path.append(".")
+
+import json
+
+import cv2
+import numpy as np
+from ultralytics import YOLO
+from utils.duplicates import remove_duplicates
+from utils.tables import draw_table_tops, people_at_table
+
+VIDEO_PATH = "C:\\Users\\OMEN\\Desktop\\restaurant_cv_project\\videos\\Cctv-Resturant-Demo.mp4"
+TABLES_PATH = "tables.json"
+TABLE_TOPS_PATH = "table_tops.json"
+DISPLAY_SIZE = (960, 540)
+WINDOW = "Select table points"
+PERSON_CLASS_ID = 0
+CONFIDENCE = 0.3
+RED = (0, 0, 255)
+GREEN = (0, 255, 0)
+OCCUPY_SECONDS = 3
+FREE_SECONDS = 2
+
+model = YOLO("models/yolo11m.pt")
+
+with open(TABLES_PATH) as f:
+    tables = json.load(f)
+with open(TABLE_TOPS_PATH) as f:
+    table_tops = json.load(f)
+
+cap = cv2.VideoCapture(VIDEO_PATH)
+
+# video has fixed number of frames per second, so we can measure
+fps = cap.get(cv2.CAP_PROP_FPS)
+occupy_frames = OCCUPY_SECONDS * fps
+free_frames = FREE_SECONDS * fps
+
+# Two counters for every table
+present_frames = {name: 0 for name in tables} # frames with someone at the table
+empty_frames = {name: 0 for name in tables} # frames in a row with nobody at the table
+
+while True:
+    ok, frame = cap.read()
+    if not ok:
+        break
+
+    result = model(frame, classes = [PERSON_CLASS_ID], conf=CONFIDENCE, verbose=False)[0]
+    people = remove_duplicates(result.boxes)
+
+    # find center
+    centers = []
+    for box in people:
+        x1, y1, x2, y2 = map(int, box.xyxy[0])
+        center = ((x1+x2)//2, (y1+y2)//2)
+        centers.append(center)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 255, 255))
+        cv2.circle(frame, center, 5, (255, 255, 255), -1)
+
+    colors = {}
+    occupied_count = 0
+
+    for name, points in tables.items():
+        someone_here = people_at_table(points, centers)
+        if someone_here:
+            present_frames[name] += 1
+            empty_frames[name] = 0
+        else:
+            empty_frames[name] += 1
+
+            if empty_frames[name] > free_frames:
+                present_frames[name] = 0
+
+        if present_frames[name] >= occupy_frames:
+            occupied_count += 1
+            colors[name] = RED
+        else:
+            colors[name] = GREEN
+            
+
+    # Highlight every table top in its color. The area around the table is
+    frame = draw_table_tops(frame, table_tops, colors)
+
+    # Write each table's name in the middle of its table top
+    for name, points in table_tops.items():
+        x, y = np.array(points).mean(axis=0).astype(int)
+        cv2.putText(frame, name, (x-40, y+5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), )
+
+    cv2.rectangle(frame, (10, 10), (330, 60), (0, 0, 0), -1)
+    cv2.putText(frame, f"Occupied: {occupied_count} / {len(tables)}", (20, 46),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+    cv2.imshow("Table occupancy (press Q to quit)", cv2.resize(frame, DISPLAY_SIZE))
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+
